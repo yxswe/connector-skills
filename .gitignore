@@ -1,0 +1,16 @@
+# Credentials and tokens — NEVER commit
+credentials.json
+token.json
+*-credentials.json
+*.token.json
+.connector-skills/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# OS
+.DS_Store
+Thumbs.db
