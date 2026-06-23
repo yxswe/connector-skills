@@ -1,0 +1,132 @@
+import pytest
+import _commands
+import _fence
+
+
+class FakeService:
+    """最小可用的 Drive service 替身，记录调用并返回预置数据。"""
+    def __init__(self, files=None, parents=None):
+        self._files = files or {}          # id -> metadata dict
+        self._parents = parents or {}      # id -> [parent_ids]
+        self.deleted = []
+        self.created = []
+        self.renamed = {}
+
+    # ---- files() 链 ----
+    def files(self):
+        return _FakeFilesResource(self)
+
+
+class _FakeFilesResource:
+    def __init__(self, svc):
+        self.svc = svc
+        self._op = None
+        self._args = {}
+
+    def get(self, fileId, fields=None):
+        self._op = ("get", fileId, fields)
+        return self
+
+    def list(self, q=None, fields=None, pageSize=None, pageToken=None):
+        self._op = ("list", q)
+        return self
+
+    def update(self, fileId, body=None, addParents=None, removeParents=None, fields=None):
+        self._op = ("update", fileId, body, addParents, removeParents)
+        return self
+
+    def delete(self, fileId):
+        self._op = ("delete", fileId)
+        return self
+
+    def execute(self):
+        kind = self._op[0]
+        svc = self.svc
+        if kind == "get":
+            fid = self._op[1]
+            meta = dict(svc._files.get(fid, {}))
+            meta["id"] = fid  # 真实 Drive API 始终返回 id（在 FILE_FIELDS 中），fake 也应如此
+            meta["parents"] = svc._parents.get(fid, [])
+            return meta
+        if kind == "list":
+            items = [dict(id=i, name=m.get("name", i), mimeType=m.get("mimeType", ""))
+                     for i, m in svc._files.items()]
+            return {"files": items}
+        if kind == "update":
+            _, fid, body, addP, removeP = self._op
+            if body and "name" in body:
+                svc.renamed[fid] = body["name"]
+            return {"id": fid}
+        if kind == "delete":
+            svc.deleted.append(self._op[1])
+            return {}
+        raise AssertionError("unknown op")
+
+
+def parents_tree():
+    # fileA 在 ROOT 下；fileX 在 OTHER 下
+    return {"fileA": ["ROOT"], "fileX": ["OTHER"]}
+
+
+def test_info_within_root_ok():
+    svc = FakeService(
+        files={"fileA": {"name": "A.txt", "mimeType": "text/plain"}},
+        parents=parents_tree(),
+    )
+    data = _commands.cmd_info(svc, "fileA", root="ROOT")
+    assert data["id"] == "fileA"
+    assert data["name"] == "A.txt"
+
+
+def test_info_outside_root_rejected():
+    svc = FakeService(
+        files={"fileX": {"name": "X.txt", "mimeType": "text/plain"}},
+        parents=parents_tree(),
+    )
+    with pytest.raises(_fence.OutsideRootError):
+        _commands.cmd_info(svc, "fileX", root="ROOT")
+
+
+def test_rename_within_root():
+    svc = FakeService(
+        files={"fileA": {"name": "A.txt"}},
+        parents=parents_tree(),
+    )
+    _commands.cmd_rename(svc, "fileA", "B.txt", root="ROOT")
+    assert svc.renamed["fileA"] == "B.txt"
+
+
+def test_delete_trash_by_default():
+    svc = FakeService(
+        files={"fileA": {"name": "A.txt"}},
+        parents=parents_tree(),
+    )
+    data = _commands.cmd_delete(svc, "fileA", permanent=False, yes=False, root="ROOT")
+    assert data["trashed"] is True
+    assert svc.renamed.get("fileA") is None  # 没改名
+    # 默认是 trash（update trashed=true），不应进 hard delete 列表
+    assert "fileA" not in svc.deleted
+
+
+def test_permanent_delete_requires_yes():
+    svc = FakeService(
+        files={"fileA": {"name": "A.txt"}},
+        parents=parents_tree(),
+    )
+    with pytest.raises(_commands.ConfirmationRequiredError):
+        _commands.cmd_delete(svc, "fileA", permanent=True, yes=False, root="ROOT")
+
+
+def test_permanent_delete_with_yes():
+    svc = FakeService(
+        files={"fileA": {"name": "A.txt"}},
+        parents=parents_tree(),
+    )
+    _commands.cmd_delete(svc, "fileA", permanent=True, yes=True, root="ROOT")
+    assert "fileA" in svc.deleted
+
+
+def test_write_without_root_rejected():
+    svc = FakeService(files={"fileA": {"name": "A.txt"}}, parents=parents_tree())
+    with pytest.raises(_commands.NoRootFolderError):
+        _commands.cmd_rename(svc, "fileA", "B.txt", root=None)
