@@ -1066,7 +1066,8 @@ class _FakeFilesResource:
         svc = self.svc
         if kind == "get":
             fid = self._op[1]
-            meta = dict(svc._files.get(fid, {"id": fid}))
+            meta = dict(svc._files.get(fid, {}))
+            meta["id"] = fid  # 真实 Drive API 始终返回 id（在 FILE_FIELDS 中），fake 也应如此
             meta["parents"] = svc._parents.get(fid, [])
             return meta
         if kind == "list":
@@ -1325,6 +1326,53 @@ git add skills/google-drive/scripts/_commands.py skills/google-drive/scripts/tes
 git commit -m "feat: add command logic for read/list/search/rename/move/delete with fence"
 ```
 
+- [ ] **Step 6: 补充安全回归测试（围栏关键分支）**
+
+代码审查指出三条最高风险的围栏分支无回归保护：`cmd_move` 的目标父围栏、
+`cmd_search` 的结果后过滤、`cmd_list` 的显式 folder_id 围栏。追加 4 个测试覆盖它们
+（复用现有 FakeService，无需改动 `_commands.py`）。追加到 `tests/test_commands.py` 末尾:
+
+```python
+def test_move_to_outside_parent_rejected():
+    # 把围栏内文件移到围栏外的父 → 必须拒绝（防止移出围栏）
+    svc = FakeService(files={"fileA": {"name": "A.txt"}}, parents=parents_tree())
+    with pytest.raises(_fence.OutsideRootError):
+        _commands.cmd_move(svc, "fileA", "OTHER", root="ROOT")
+
+
+def test_move_within_fence_ok():
+    svc = FakeService(
+        files={"fileA": {"name": "A.txt"}},
+        parents={"fileA": ["ROOT"], "SUB": ["ROOT"]},
+    )
+    data = _commands.cmd_move(svc, "fileA", "SUB", root="ROOT")
+    assert data["moved_to"] == "SUB"
+
+
+def test_search_filters_out_of_fence_results():
+    # 搜索结果含围栏外文件时，应用层后过滤必须剔除它
+    svc = FakeService(
+        files={"fileA": {"name": "report"}, "fileX": {"name": "report"}},
+        parents=parents_tree(),
+    )
+    results = _commands.cmd_search(svc, "report", root="ROOT")
+    assert [f["id"] for f in results] == ["fileA"]
+
+
+def test_list_explicit_outside_folder_rejected():
+    svc = FakeService(files={"fileA": {"name": "A.txt"}}, parents=parents_tree())
+    with pytest.raises(_fence.OutsideRootError):
+        _commands.cmd_list(svc, "OTHER", root="ROOT")
+```
+
+Run: `cd skills/google-drive/scripts && python -m pytest tests/test_commands.py`
+Expected: PASS，11 passed
+
+```bash
+git add skills/google-drive/scripts/tests/test_commands.py
+git commit -m "test: add security regression tests for command fence enforcement"
+```
+
 ---
 
 ## Task 10: upload / update / mkdir / share 命令
@@ -1511,6 +1559,80 @@ Expected: PASS，所有测试通过（含新增 mkdir/share）
 ```bash
 git add skills/google-drive/scripts/_commands.py skills/google-drive/scripts/tests/test_commands.py
 git commit -m "feat: add upload/update/mkdir/share/download commands"
+```
+
+- [ ] **Step 6: 修复 dry-run move 目标父校验缺口（code review 发现）**
+
+代码质量审查发现：`dry_run_check` 把 `move` 走通用 else 分支，只 `_guard` 了源 `file_id`，
+却没有像真正的 `cmd_move` 那样校验**目标父** `args.parent`。后果：
+`--dry-run move <围栏内文件> --to <围栏外文件夹>` 会错误地预览"将执行"，
+而真正的 `move` 会正确拒绝。这违反了 `dry_run_check` 自己"dry-run 不绕过围栏"的承诺
+（`move` 是唯一能把文件移出围栏的命令，必须对称校验）。
+
+先追加回归测试到 `tests/test_commands.py` 末尾：
+
+```python
+def test_dry_run_move_to_outside_parent_rejected(monkeypatch):
+    # dry-run 的 move 也必须校验目标父（与 cmd_move 对称），否则会漏报移出围栏
+    svc = FakeService(files={"fileA": {"name": "A.txt"}}, parents=parents_tree())
+    monkeypatch.setattr(_commands, "_config_root", lambda: "ROOT")
+
+    class _Args:
+        file_id = "fileA"
+        parent = "OTHER"  # 围栏外
+
+    with pytest.raises(_fence.OutsideRootError):
+        _commands.dry_run_check(svc, "move", _Args())
+
+
+def test_dry_run_move_within_fence_ok(monkeypatch):
+    svc = FakeService(
+        files={"fileA": {"name": "A.txt"}},
+        parents={"fileA": ["ROOT"], "SUB": ["ROOT"]},
+    )
+    monkeypatch.setattr(_commands, "_config_root", lambda: "ROOT")
+
+    class _Args:
+        file_id = "fileA"
+        parent = "SUB"  # 围栏内
+
+    # 不应抛异常
+    _commands.dry_run_check(svc, "move", _Args())
+```
+
+运行确认第一个测试失败：
+Run: `cd skills/google-drive/scripts && python -m pytest tests/test_commands.py -k dry_run_move`
+Expected: `test_dry_run_move_to_outside_parent_rejected` FAIL（当前 dry_run_check 不校验目标父，
+不抛 OutsideRootError）；`test_dry_run_move_within_fence_ok` PASS。
+
+然后在 `_commands.py` 的 `dry_run_check` 末尾补上 move 目标父校验，使其与 `cmd_move` 对称。
+把原来的:
+
+```python
+    # 其余写命令都带 file_id，统一走 _guard
+    _guard(service, args.file_id, root)
+```
+
+改为:
+
+```python
+    # 其余写命令都带 file_id，统一走 _guard
+    _guard(service, args.file_id, root)
+    # move 还要校验目标父（与 cmd_move 对称），否则 dry-run 会漏报移出围栏
+    if cmd == "move":
+        get_parents = _drive.make_get_parents(service)
+        _fence.require_within(args.parent, root, get_parents)
+```
+
+运行确认全部通过：
+Run: `cd skills/google-drive/scripts && python -m pytest tests/test_commands.py`
+Expected: PASS，16 passed
+
+Commit:
+
+```bash
+git add skills/google-drive/scripts/_commands.py skills/google-drive/scripts/tests/test_commands.py
+git commit -m "fix: dry-run move must fence destination parent like cmd_move"
 ```
 
 ---
@@ -1862,20 +1984,33 @@ python scripts/gdrive.py delete <file_id>               # 默认回收站
 python scripts/gdrive.py delete <file_id> --permanent --yes   # 永久删除
 
 # 任何写命令前加 --dry-run 预览将要做什么（先过围栏校验，但不真正执行）
+# 注意：--dry-run 是全局开关，必须放在子命令【之前】
 python scripts/gdrive.py --dry-run delete <file_id>
 ```
+
+> **CLI 调用约定（避免踩坑）：**
+> - `--dry-run` 必须在子命令前（`gdrive.py --dry-run rename A B`）。放在子命令后会被 argparse
+>   拒绝并以退出码 2 报错——这是 fail-closed（绝不会静默执行写操作），但 agent 不要因此改成
+>   去掉 `--dry-run` 重试。
+> - `--dry-run` 只对 Drive 写命令生效；对 `auth` / `set-root` 无效（`set-root` 仍会真正写配置）。
+> - 退出码：成功 0；已知错误（带 JSON `error`）1；argparse 用法错误（如缺少 `move --to`、
+>   `share --email`）2 且输出非 JSON 的用法文本到 stderr。agent 应把退出码 2 与 1 区别对待。
 
 ## Agent 行为约定（重要）
 
 1. **未授权时不要反复重试。** 若 `auth --status` 返回 `authed: false`，停下来告诉用户需要先完成
    一次性 OAuth 配置，指向 `references/setup-oauth.md`。浏览器授权需要人来点。
 2. **未设围栏时写操作会被拒绝**（`no_root_folder`）。提示用户运行 `set-root`。
+   （细节：未设围栏时，**写**命令即使没有凭据也会先报 `no_root_folder`；而**读**命令会先构建
+   service，若同时缺凭据则先报 `no_credentials`——两者都是 fail-closed，读命令一样受围栏约束。）
 3. **永久删除前必须确认。** 收到删除请求时，先向用户复述文件名并等明确同意，再加 `--permanent --yes`。
    默认 `delete`（回收站）是安全的、可恢复的。
 4. **read vs download：** 要“看内容”用 `read`（文本进 stdout）；要“存文件”用 `download`。
    二进制文件 `read` 会返回 `not_readable`，改用 `download`。
 5. **围栏是应用层软边界。** CLI 强制所有操作落在围栏文件夹内；只要只用本 CLI，就碰不到文件夹外内容。
-   （诚实说明：OAuth token 技术上仍持有全盘权限，边界由本 CLI 代码强制，非 Google 硬边界。）
+   （诚实说明：OAuth token 技术上仍持有全盘权限，边界由本 CLI 代码强制，非 Google 硬边界。
+   另外，围栏只保护 Drive 内的对象——`download` 写本地路径、`upload`/`update` 读本地文件
+   都在围栏之外，按调用者的文件系统权限执行，`local_path` 应视为可信的显式输入。）
 
 ## 错误码速查
 

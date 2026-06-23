@@ -1,8 +1,10 @@
 {
   "name": "connector-skills-dev",
-  "description": "本地开发 marketplace — Connector skills",
   "owner": {
     "name": "yanxiao"
+  },
+  "metadata": {
+    "description": "Local dev marketplace for connector skills (Google Drive first)."
   },
   "plugins": [
     {
