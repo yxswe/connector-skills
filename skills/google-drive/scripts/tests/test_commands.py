@@ -240,3 +240,68 @@ def test_dry_run_move_within_fence_ok(monkeypatch):
 
     # 不应抛异常
     _commands.dry_run_check(svc, "move", _Args())
+
+
+# ---------- 围栏不变量回归（直接钉死每个写命令，不只依赖共享 _guard）----------
+
+def test_delete_outside_root_rejected():
+    # 删除围栏外文件的 source file_id 必须被拒（直接钉住 cmd_delete 的围栏前置）
+    svc = FakeService(files={"fileX": {"name": "X.txt"}}, parents=parents_tree())
+    with pytest.raises(_fence.OutsideRootError):
+        _commands.cmd_delete(svc, "fileX", permanent=False, yes=False, root="ROOT")
+    assert "fileX" not in svc.deleted  # 拒绝路径不得触达任何写
+
+
+def test_share_outside_root_rejected():
+    # 分享围栏外文件必须被拒（覆盖 permissions().create 这条写路径）
+    svc = FakeService(files={"fileX": {"name": "X.txt"}}, parents=parents_tree())
+    with pytest.raises(_fence.OutsideRootError):
+        _commands.cmd_share(svc, "fileX", email="a@b.com", role="reader", root="ROOT")
+
+
+def test_download_outside_root_rejected(tmp_path):
+    # download 虽是读，但会落地本地磁盘；围栏外文件必须被拒，且不得创建文件
+    svc = FakeService(files={"fileX": {"name": "X.txt"}}, parents=parents_tree())
+    dest = tmp_path / "out.bin"
+    with pytest.raises(_fence.OutsideRootError):
+        _commands.cmd_download(svc, "fileX", str(dest), root="ROOT")
+    assert not dest.exists()
+
+
+def test_dry_run_upload_parent_outside_root_rejected(monkeypatch):
+    # dry-run upload 到围栏外父目录必须被拒（与真实 cmd_upload 对称）
+    svc = FakeService(files={"fileA": {"name": "A.txt"}}, parents=parents_tree())
+    monkeypatch.setattr(_commands, "_config_root", lambda: "ROOT")
+
+    class _Args:
+        parent = "OTHER"  # 围栏外
+
+    with pytest.raises(_fence.OutsideRootError):
+        _commands.dry_run_check(svc, "upload", _Args())
+
+
+def test_dry_run_mkdir_parent_outside_root_rejected(monkeypatch):
+    # dry-run mkdir 到围栏外父目录必须被拒（与真实 cmd_mkdir 对称）
+    svc = FakeService(files={"fileA": {"name": "A.txt"}}, parents=parents_tree())
+    monkeypatch.setattr(_commands, "_config_root", lambda: "ROOT")
+
+    class _Args:
+        parent = "OTHER"  # 围栏外
+
+    with pytest.raises(_fence.OutsideRootError):
+        _commands.dry_run_check(svc, "mkdir", _Args())
+
+
+def test_dry_run_delete_does_not_mutate(monkeypatch):
+    # 即便对围栏内合法文件，dry-run 也只做校验、绝不执行真正的删除
+    svc = FakeService(files={"fileA": {"name": "A.txt"}}, parents=parents_tree())
+    monkeypatch.setattr(_commands, "_config_root", lambda: "ROOT")
+
+    class _Args:
+        file_id = "fileA"
+        permanent = True
+        yes = True
+
+    _commands.dry_run_check(svc, "delete", _Args())
+    assert svc.deleted == []           # 没有硬删除
+    assert svc.renamed.get("fileA") is None  # 也没有改 trashed 标志
