@@ -146,3 +146,100 @@ def cmd_delete(service, file_id, permanent, yes, root):
     # 默认进回收站
     service.files().update(fileId=file_id, body={"trashed": True}, fields="id").execute()
     return {"id": file_id, "trashed": True, "permanent": False}
+
+
+def cmd_mkdir(service, name, parent, root):
+    _require_root(root)
+    target_parent = parent or root
+    if parent:
+        get_parents = _drive.make_get_parents(service)
+        _fence.require_within(parent, root, get_parents)
+    body = {
+        "name": name,
+        "mimeType": "application/vnd.google-apps.folder",
+        "parents": [target_parent],
+    }
+    created = service.files().create(body=body, fields="id, name, parents").execute()
+    return {"id": created["id"], "name": created.get("name", name)}
+
+
+def cmd_upload(service, local_path, name, parent, root):
+    """上传本地文件为新文件。需要 google MediaFileUpload。"""
+    _require_root(root)
+    target_parent = parent or root
+    if parent:
+        get_parents = _drive.make_get_parents(service)
+        _fence.require_within(parent, root, get_parents)
+    if not os.path.exists(local_path):
+        raise FileNotFoundError(local_path)
+    from googleapiclient.http import MediaFileUpload
+    file_name = name or os.path.basename(local_path)
+    body = {"name": file_name, "parents": [target_parent]}
+    media = MediaFileUpload(local_path, resumable=True)
+    created = service.files().create(
+        body=body, media_body=media, fields="id, name, parents"
+    ).execute()
+    return {"id": created["id"], "name": created.get("name", file_name)}
+
+
+def cmd_update(service, file_id, local_path, root):
+    """用本地文件覆盖已有文件内容。"""
+    _guard(service, file_id, root)
+    if not os.path.exists(local_path):
+        raise FileNotFoundError(local_path)
+    from googleapiclient.http import MediaFileUpload
+    media = MediaFileUpload(local_path, resumable=True)
+    updated = service.files().update(
+        fileId=file_id, media_body=media, fields="id, name"
+    ).execute()
+    return {"id": file_id, "name": updated.get("name")}
+
+
+def cmd_share(service, file_id, email, role, root):
+    _guard(service, file_id, root)
+    body = {"type": "user", "role": role, "emailAddress": email}
+    service.permissions().create(
+        fileId=file_id, body=body, fields="id", sendNotificationEmail=False
+    ).execute()
+    return {"id": file_id, "shared_with": email, "role": role}
+
+
+def cmd_download(service, file_id, local_path, root, fmt=None):
+    """下载到本地路径；Workspace 文件按导出格式。"""
+    _guard(service, file_id, root)
+    meta = service.files().get(fileId=file_id, fields="id, name, mimeType").execute()
+    source_mime = meta["mimeType"]
+    if _export.is_workspace(source_mime):
+        if fmt:
+            export_mime, ext = _export.resolve_format(source_mime, fmt)
+        else:
+            export_mime, ext = _export.download_export_target(source_mime)
+        data = service.files().export(fileId=file_id, mimeType=export_mime).execute()
+    else:
+        data = service.files().get_media(fileId=file_id).execute()
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    with open(local_path, "wb") as f:
+        f.write(data)
+    return {"id": file_id, "saved_to": local_path}
+
+
+def dry_run_check(service, cmd, args):
+    """dry-run 预览前的安全校验：复用各写命令的围栏前置检查，
+    不执行真正的写。校验失败会抛出 NoRootFolderError / OutsideRootError 等，
+    由顶层映射为统一错误 —— 确保 dry-run 不绕过安全边界。"""
+    root = _config_root()
+    if cmd in ("upload", "mkdir"):
+        _require_root(root)
+        parent = getattr(args, "parent", None)
+        if parent:
+            get_parents = _drive.make_get_parents(service)
+            _fence.require_within(parent, root, get_parents)
+        return
+    # 其余写命令都带 file_id，统一走 _guard
+    _guard(service, args.file_id, root)
+
+
+def _config_root():
+    import _config
+    return _config.get_root_folder_id()

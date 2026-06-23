@@ -162,3 +162,53 @@ def test_list_explicit_outside_folder_rejected():
     svc = FakeService(files={"fileA": {"name": "A.txt"}}, parents=parents_tree())
     with pytest.raises(_fence.OutsideRootError):
         _commands.cmd_list(svc, "OTHER", root="ROOT")
+
+
+def test_mkdir_within_root():
+    svc = FakeService(parents=parents_tree())
+
+    class _MkdirFiles(_FakeFilesResource):
+        def create(self, body=None, fields=None):
+            self.svc.created.append(body)
+            self._op = ("create", body)
+            return self
+
+        def execute(self):
+            if self._op[0] == "create":
+                return {"id": "newfolder", "name": self._op[1]["name"]}
+            return super().execute()
+
+    svc.files = lambda: _MkdirFiles(svc)
+    data = _commands.cmd_mkdir(svc, "subdir", parent="ROOT", root="ROOT")
+    assert data["name"] == "subdir"
+    assert svc.created[0]["mimeType"] == "application/vnd.google-apps.folder"
+
+
+def test_mkdir_without_root_rejected():
+    svc = FakeService(parents=parents_tree())
+    with pytest.raises(_commands.NoRootFolderError):
+        _commands.cmd_mkdir(svc, "subdir", parent=None, root=None)
+
+
+def test_share_within_root():
+    svc = FakeService(files={"fileA": {"name": "A"}}, parents=parents_tree())
+
+    class _ShareFiles(_FakeFilesResource):
+        pass
+
+    class _PermResource:
+        def __init__(self, svc):
+            self.svc = svc
+
+        def create(self, fileId=None, body=None, fields=None, sendNotificationEmail=None):
+            self.svc.created.append({"file": fileId, "perm": body})
+            self._ret = {"id": "perm1"}
+            return self
+
+        def execute(self):
+            return self._ret
+
+    svc.permissions = lambda: _PermResource(svc)
+    data = _commands.cmd_share(svc, "fileA", email="a@b.com", role="reader", root="ROOT")
+    assert data["shared_with"] == "a@b.com"
+    assert svc.created[0]["perm"]["role"] == "reader"
