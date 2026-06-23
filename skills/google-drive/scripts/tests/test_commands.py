@@ -130,3 +130,35 @@ def test_write_without_root_rejected():
     svc = FakeService(files={"fileA": {"name": "A.txt"}}, parents=parents_tree())
     with pytest.raises(_commands.NoRootFolderError):
         _commands.cmd_rename(svc, "fileA", "B.txt", root=None)
+
+
+def test_move_to_outside_parent_rejected():
+    # 把围栏内文件移到围栏外的父 → 必须拒绝（防止移出围栏）
+    svc = FakeService(files={"fileA": {"name": "A.txt"}}, parents=parents_tree())
+    with pytest.raises(_fence.OutsideRootError):
+        _commands.cmd_move(svc, "fileA", "OTHER", root="ROOT")
+
+
+def test_move_within_fence_ok():
+    svc = FakeService(
+        files={"fileA": {"name": "A.txt"}},
+        parents={"fileA": ["ROOT"], "SUB": ["ROOT"]},
+    )
+    data = _commands.cmd_move(svc, "fileA", "SUB", root="ROOT")
+    assert data["moved_to"] == "SUB"
+
+
+def test_search_filters_out_of_fence_results():
+    # 搜索结果含围栏外文件时，应用层后过滤必须剔除它
+    svc = FakeService(
+        files={"fileA": {"name": "report"}, "fileX": {"name": "report"}},
+        parents=parents_tree(),
+    )
+    results = _commands.cmd_search(svc, "report", root="ROOT")
+    assert [f["id"] for f in results] == ["fileA"]
+
+
+def test_list_explicit_outside_folder_rejected():
+    svc = FakeService(files={"fileA": {"name": "A.txt"}}, parents=parents_tree())
+    with pytest.raises(_fence.OutsideRootError):
+        _commands.cmd_list(svc, "OTHER", root="ROOT")
