@@ -1,0 +1,15 @@
+{
+  "name": "connector-skills-dev",
+  "description": "本地开发 marketplace — Connector skills",
+  "owner": {
+    "name": "yanxiao"
+  },
+  "plugins": [
+    {
+      "name": "connector-skills",
+      "description": "Connector skills for external services (Google Drive first).",
+      "version": "0.1.0",
+      "source": "./"
+    }
+  ]
+}

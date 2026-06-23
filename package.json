@@ -1,0 +1,7 @@
+{
+  "name": "connector-skills",
+  "version": "0.1.0",
+  "description": "Connector skills for external services (Google Drive first).",
+  "license": "MIT",
+  "keywords": ["claude-code", "skills", "connector", "google-drive"]
+}
