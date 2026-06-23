@@ -212,3 +212,31 @@ def test_share_within_root():
     data = _commands.cmd_share(svc, "fileA", email="a@b.com", role="reader", root="ROOT")
     assert data["shared_with"] == "a@b.com"
     assert svc.created[0]["perm"]["role"] == "reader"
+
+
+def test_dry_run_move_to_outside_parent_rejected(monkeypatch):
+    # dry-run 的 move 也必须校验目标父（与 cmd_move 对称），否则会漏报移出围栏
+    svc = FakeService(files={"fileA": {"name": "A.txt"}}, parents=parents_tree())
+    monkeypatch.setattr(_commands, "_config_root", lambda: "ROOT")
+
+    class _Args:
+        file_id = "fileA"
+        parent = "OTHER"  # 围栏外
+
+    with pytest.raises(_fence.OutsideRootError):
+        _commands.dry_run_check(svc, "move", _Args())
+
+
+def test_dry_run_move_within_fence_ok(monkeypatch):
+    svc = FakeService(
+        files={"fileA": {"name": "A.txt"}},
+        parents={"fileA": ["ROOT"], "SUB": ["ROOT"]},
+    )
+    monkeypatch.setattr(_commands, "_config_root", lambda: "ROOT")
+
+    class _Args:
+        file_id = "fileA"
+        parent = "SUB"  # 围栏内
+
+    # 不应抛异常
+    _commands.dry_run_check(svc, "move", _Args())

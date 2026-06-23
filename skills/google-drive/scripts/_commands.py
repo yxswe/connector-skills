@@ -238,6 +238,10 @@ def dry_run_check(service, cmd, args):
         return
     # 其余写命令都带 file_id，统一走 _guard
     _guard(service, args.file_id, root)
+    # move 还要校验目标父（与 cmd_move 对称），否则 dry-run 会漏报移出围栏
+    if cmd == "move":
+        get_parents = _drive.make_get_parents(service)
+        _fence.require_within(args.parent, root, get_parents)
 
 
 def _config_root():
