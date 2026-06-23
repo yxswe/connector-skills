@@ -55,3 +55,15 @@ def test_require_within_raises_when_outside():
     get_parents = make_tree({"fileX": []})
     with pytest.raises(_fence.OutsideRootError):
         _fence.require_within("fileX", "ROOT", get_parents)
+
+
+def test_unset_root_denies_everything():
+    # root_folder_id 为 None（未配置围栏）时，任何真实文件都判定为不在围栏内（fail-closed）
+    get_parents = make_tree({"fileA": ["ROOT"]})
+    assert _fence.is_within("fileA", None, get_parents) is False
+
+
+def test_require_within_passes_when_inside():
+    # 在围栏内时 require_within 不抛异常
+    get_parents = make_tree({"fileA": ["ROOT"]})
+    _fence.require_within("fileA", "ROOT", get_parents)  # should not raise
