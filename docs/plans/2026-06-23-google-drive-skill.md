@@ -57,7 +57,7 @@
   "description": "Connector skills for external services. First connector: Google Drive (list/search/read/download/modify).",
   "version": "0.1.0",
   "author": {
-    "name": "yanxiao"
+    "name": "yxswe"
   },
   "license": "MIT",
   "keywords": ["skills", "connector", "google-drive", "claude-code"]
@@ -73,7 +73,7 @@
   "name": "connector-skills-dev",
   "description": "本地开发 marketplace — Connector skills",
   "owner": {
-    "name": "yanxiao"
+    "name": "yxswe"
   },
   "plugins": [
     {

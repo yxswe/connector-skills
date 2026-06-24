@@ -3,7 +3,7 @@
   "description": "Connector skills for external services. First connector: Google Drive (list/search/read/download/modify).",
   "version": "0.1.0",
   "author": {
-    "name": "yanxiao"
+    "name": "yxswe"
   },
   "license": "MIT",
   "keywords": ["skills", "connector", "google-drive", "claude-code"]
